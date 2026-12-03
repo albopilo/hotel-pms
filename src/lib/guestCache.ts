@@ -1,73 +1,91 @@
-import { fetchAll } from '@/lib/fetchAll';
+import { supabase } from '@/lib/supabase';
 import type { Guest } from '@/types/database';
 
 /**
  * Columns needed by list views, search, and the duplicate-similarity checks.
  * Single source of truth so pages stay consistent and payloads stay small.
  */
-const SUMMARY_COLUMNS = 'id,full_name,phone,email,id_type,id_number,nationality,company,address,created_at';
+export const GUEST_SUMMARY_COLUMNS = 'id,full_name,phone,email,id_type,id_number,nationality,company,address,created_at';
 
 export type GuestSummary = Pick<
   Guest,
   'id' | 'full_name' | 'phone' | 'email' | 'id_type' | 'id_number' | 'nationality' | 'company' | 'address' | 'created_at'
 >;
 
-type GuestCacheState = {
-  summaries: GuestSummary[] | null;
-  pending: Promise<GuestSummary[]> | null;
-};
-
-const state: GuestCacheState = { summaries: null, pending: null };
-
-export async function getGuestSummaries(): Promise<GuestSummary[]> {
-  if (state.summaries) return state.summaries;
-  if (!state.pending) {
-    state.pending = fetchAll<GuestSummary>('guests', {
-      select: SUMMARY_COLUMNS,
-      order: { column: 'full_name', ascending: true },
-    })
-      .then((rows) => {
-        state.summaries = rows;
-        return rows;
-      })
-      .finally(() => {
-        state.pending = null;
-      });
+/**
+ * Search + sort + pagination all happen in the database, so only one
+ * page of guests crosses the network at a time. The query mirrors the
+ * client-side search used previously: name, phone, ID number, email.
+ */
+export async function searchGuestSummaries(opts: {
+  search: string;
+  page: number;
+  pageSize: number;
+  sortColumn?: 'full_name' | 'created_at';
+  sortAscending?: boolean;
+}): Promise<{ rows: GuestSummary[]; total: number }> {
+  const { search, page, pageSize, sortColumn = 'full_name', sortAscending = true } = opts;
+  let q = supabase.from('guests').select(GUEST_SUMMARY_COLUMNS, { count: 'exact' });
+  const term = search.trim();
+  if (term) {
+    const safe = term.replace(/[,()]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (safe) {
+      const pattern = `"${safe.replace(/"/g, '')}"`;
+      q = q.or(`full_name.ilike.${pattern},phone.ilike.${pattern},id_number.ilike.${pattern},email.ilike.${pattern}`);
+    }
   }
-  return state.pending;
+  q = q.order(sortColumn, { ascending: sortAscending })
+    .range((page - 1) * pageSize, page * pageSize - 1);
+  const { data, count, error } = await q;
+  if (error) throw new Error(error.message);
+  return { rows: (data as GuestSummary[]) || [], total: count || 0 };
+}
+
+/** Fetch exactly the guests referenced by a list view (name badge, picker, etc.). */
+export async function getGuestsByIds(ids: string[]): Promise<GuestSummary[]> {
+  const unique = Array.from(new Set(ids.filter(Boolean)));
+  if (unique.length === 0) return [];
+  const { data, error } = await supabase.from('guests').select(GUEST_SUMMARY_COLUMNS).in('id', unique);
+  if (error) throw new Error(error.message);
+  return (data as GuestSummary[]) || [];
 }
 
 export async function getGuestById(id: string): Promise<GuestSummary | null> {
-  const summaries = await getGuestSummaries();
-  return summaries.find((g) => g.id === id) || null;
+  const rows = await getGuestsByIds([id]);
+  return rows[0] || null;
 }
 
-export async function upsertGuestSummary(guest: Partial<Guest> & { id: string }): Promise<void> {
-  if (!state.summaries) return;
-  const idx = state.summaries.findIndex((g) => g.id === guest.id);
-  if (idx >= 0) {
-    state.summaries[idx] = { ...state.summaries[idx], ...guest } as GuestSummary;
-  } else if (guest.full_name) {
-    state.summaries.push({
-      id: guest.id,
-      full_name: guest.full_name,
-      phone: guest.phone ?? null,
-      email: guest.email ?? null,
-      id_type: guest.id_type ?? null,
-      id_number: guest.id_number ?? null,
-      nationality: guest.nationality ?? null,
-      company: guest.company ?? null,
-      address: guest.address ?? null,
-      created_at: guest.created_at ?? new Date().toISOString(),
-    });
+/**
+ * Candidates for duplicate detection: only guests sharing at least part of a
+ * name/phone/email/ID with the input, capped so the similarity scan stays cheap.
+ */
+export async function getDuplicateCheckCandidates(input: {
+  full_name?: string;
+  phone?: string;
+  email?: string;
+  id_number?: string;
+  excludeId?: string;
+  limit?: number;
+}): Promise<GuestSummary[]> {
+  const terms: string[] = [];
+  const add = (v?: string) => {
+    const t = (v || '').trim();
+    if (t.length >= 3) terms.push(t);
+  };
+  add(input.full_name);
+  add(input.phone);
+  add(input.email);
+  add(input.id_number);
+  if (terms.length === 0) return [];
+  let q = supabase.from('guests').select(GUEST_SUMMARY_COLUMNS);
+  const parts: string[] = [];
+  for (const t of terms) {
+    const pattern = `"${t.replace(/"/g, '')}"`;
+    parts.push(`full_name.ilike.${pattern}`, `phone.ilike.${pattern}`, `email.ilike.${pattern}`, `id_number.ilike.${pattern}`);
   }
-}
-
-export function removeGuestSummary(id: string): void {
-  if (!state.summaries) return;
-  state.summaries = state.summaries.filter((g) => g.id !== id);
-}
-
-export function invalidateGuests(): void {
-  state.summaries = null;
+  q = q.or(parts.join(','));
+  if (input.excludeId) q = q.neq('id', input.excludeId);
+  const { data, error } = await q.limit(input.limit ?? 200);
+  if (error) throw new Error(error.message);
+  return (data as GuestSummary[]) || [];
 }

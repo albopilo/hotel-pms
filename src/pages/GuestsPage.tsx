@@ -489,12 +489,20 @@ function GuestFormModal({ open, onClose, guest, allGuests, orgId, userId, onSave
     if (guest) {
       setForm({
         full_name: guest.full_name, id_type: guest.id_type || '', id_number: guest.id_number || '', nationality: guest.nationality || '',
-        gender: guest.gender || '', date_of_birth: guest.date_of_birth || '', phone: guest.phone || '', email: guest.email || '',
-        address: guest.address || '', company: guest.company || '', notes: guest.notes || '',
+        gender: '', date_of_birth: '', phone: guest.phone || '', email: guest.email || '',
+        address: guest.address || '', company: guest.company || '', notes: '',
       });
       setDuplicateMatches([]);
       setHasCheckedDuplicates(false);
       setConfirmedOverride(false);
+      // gender / date_of_birth / notes are not in the lean summary — fetch the single full row
+      (async () => {
+        const { data } = await supabase.from('guests').select('gender, date_of_birth, notes').eq('id', guest.id).maybeSingle();
+        if (data) {
+          const full = data as Pick<Guest, 'gender' | 'date_of_birth' | 'notes'>;
+          setForm((f) => ({ ...f, gender: full.gender || '', date_of_birth: full.date_of_birth || '', notes: full.notes || '' }));
+        }
+      })();
     } else {
       const draft = loadDraft<typeof initialForm>(GUEST_DRAFT_KEY);
       setForm(draft || { ...initialForm });
