@@ -1,19 +1,19 @@
-import type { Guest } from '@/types/database';
+import type { GuestSummary } from '@/lib/guestCache';
 
 export interface SimilarGuestMatch {
-  guest: Guest;
+  guest: GuestSummary;
   score: number;
   matchedFields: string[];
 }
 
 export interface DuplicatePair {
-  primary: Guest;
-  duplicate: Guest;
+  primary: GuestSummary;
+  duplicate: GuestSummary;
   score: number;
   matchedFields: string[];
 }
 
-type GuestLike = Pick<Guest, 'full_name' | 'phone' | 'email' | 'id_number' | 'address'>;
+type GuestLike = Pick<GuestSummary, 'full_name' | 'phone' | 'email' | 'id_number' | 'address'>;
 
 function normalize(s: string | null | undefined): string {
   return (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -61,7 +61,7 @@ const FIELD_WEIGHTS = {
   id_number: 0.15,
 } as const;
 
-function computeScore(input: GuestLike, candidate: Guest): { score: number; matchedFields: string[] } {
+function computeScore(input: GuestLike, candidate: GuestSummary): { score: number; matchedFields: string[] } {
   const matchedFields: string[] = [];
   let score = 0;
 
@@ -86,7 +86,7 @@ function computeScore(input: GuestLike, candidate: Guest): { score: number; matc
 
 export function findSimilarGuests(
   input: GuestLike,
-  allGuests: Guest[],
+  allGuests: GuestSummary[],
   threshold = 0.5,
 ): SimilarGuestMatch[] {
   const matches: SimilarGuestMatch[] = [];
@@ -101,7 +101,7 @@ export function findSimilarGuests(
 }
 
 export function findDuplicateGuestPairs(
-  guests: Guest[],
+  guests: GuestSummary[],
   threshold = 0.7,
 ): DuplicatePair[] {
   const pairs: DuplicatePair[] = [];

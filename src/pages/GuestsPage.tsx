@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
-import { fetchAll } from '@/lib/fetchAll';
+import { getGuestSummaries, upsertGuestSummary, removeGuestSummary, invalidateGuests, type GuestSummary } from '@/lib/guestCache';
 import { useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
 import { useToast } from '@/lib/toast';
@@ -41,11 +41,11 @@ export function GuestsPage({ searchQuery = '', selectedGuestId, onSelectReservat
   const { user } = useAuth();
   const { t } = useI18n();
   const { showToast } = useToast();
-  const [guests, setGuests] = useState<Guest[]>([]);
+  const [guests, setGuests] = useState<GuestSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState<Guest | null>(null);
-  const [selectedGuest, setSelectedGuest] = useState<Guest | null>(null);
+  const [editing, setEditing] = useState<GuestSummary | null>(null);
+  const [selectedGuest, setSelectedGuest] = useState<GuestSummary | null>(null);
   const [localSearch, setLocalSearch] = useState(searchQuery);
   const [showMerge, setShowMerge] = useState(false);
   const [page, setPage] = useState(1);
@@ -53,7 +53,7 @@ export function GuestsPage({ searchQuery = '', selectedGuestId, onSelectReservat
 
   const load = useCallback(async () => {
     setLoading(true);
-    const data = await fetchAll<Guest>('guests', { order: { column: 'full_name', ascending: true } });
+    const data = await getGuestSummaries();
     setGuests(data);
     setLoading(false);
   }, []);
@@ -157,7 +157,7 @@ export function GuestsPage({ searchQuery = '', selectedGuestId, onSelectReservat
 }
 
 interface GuestDetailProps {
-  guest: Guest;
+  guest: GuestSummary;
   onEdit: () => void;
   onDelete: () => void;
   onSelectReservation?: (id: string) => void;
@@ -175,6 +175,7 @@ function GuestDetail({ guest, onEdit, onDelete, onSelectReservation, onNavigateT
   const [m13Member, setM13Member] = useState<M13Member | null>(null);
   const [m13History, setM13History] = useState<M13PointLedger[]>([]);
   const [m13Redemptions, setM13Redemptions] = useState<M13RewardRedemptionWithReward[]>([]);
+  const [guestDetail, setGuestDetail] = useState<Guest | null>(null);
   const [showM13Detail, setShowM13Detail] = useState(false);
   const [showAdjust, setShowAdjust] = useState(false);
   const [adjustPoints, setAdjustPoints] = useState('');
@@ -195,11 +196,19 @@ function GuestDetail({ guest, onEdit, onDelete, onSelectReservation, onNavigateT
       setDeleting(false);
       return;
     }
+    removeGuestSummary(guest.id);
     showToast(t('guest.delete_success'), 'success');
     setDeleting(false);
     setShowDeleteConfirm(false);
     onDelete();
   };
+
+  useEffect(() => {
+    (async () => {
+      const { data } = await supabase.from('guests').select('*').eq('id', guest.id).maybeSingle();
+      setGuestDetail((data as Guest) || null);
+    })();
+  }, [guest.id]);
 
   useEffect(() => {
     (async () => {
@@ -266,14 +275,14 @@ function GuestDetail({ guest, onEdit, onDelete, onSelectReservation, onNavigateT
         <div><span className="text-slate-500">{t('common.id_type')}:</span> <span className="font-medium">{guest.id_type || '-'}</span></div>
         <div><span className="text-slate-500">{t('common.id_number')}:</span> <span className="font-medium">{guest.id_number || '-'}</span></div>
         <div><span className="text-slate-500">{t('common.nationality')}:</span> <span className="font-medium">{guest.nationality || '-'}</span></div>
-        <div><span className="text-slate-500">{t('common.gender')}:</span> <span className="font-medium">{guest.gender || '-'}</span></div>
-        <div><span className="text-slate-500">{t('common.date_of_birth')}:</span> <span className="font-medium">{guest.date_of_birth ? formatDate(guest.date_of_birth) : '-'}</span></div>
+        <div><span className="text-slate-500">{t('common.gender')}:</span> <span className="font-medium">{guestDetail?.gender || '-'}</span></div>
+        <div><span className="text-slate-500">{t('common.date_of_birth')}:</span> <span className="font-medium">{guestDetail?.date_of_birth ? formatDate(guestDetail.date_of_birth) : '-'}</span></div>
         <div><span className="text-slate-500">{t('common.company')}:</span> <span className="font-medium">{guest.company || '-'}</span></div>
         <div className="flex items-center gap-1"><Phone size={14} className="text-slate-400" /> <span className="font-medium">{guest.phone || '-'}</span></div>
         <div className="flex items-center gap-1"><Mail size={14} className="text-slate-400" /> <span className="font-medium">{guest.email || '-'}</span></div>
       </div>
       {guest.address && <div className="text-sm"><span className="text-slate-500">{t('common.address')}:</span> <span>{guest.address}</span></div>}
-      {guest.notes && <div className="text-sm bg-amber-50 rounded-lg p-3"><span className="text-slate-500">{t('common.notes')}:</span> <span>{guest.notes}</span></div>}
+      {guestDetail?.notes && <div className="text-sm bg-amber-50 rounded-lg p-3"><span className="text-slate-500">{t('common.notes')}:</span> <span>{guestDetail.notes}</span></div>}
 
       <div className="grid grid-cols-3 gap-3">
         <div className="bg-blue-50 rounded-lg p-3 text-center"><p className="text-xs text-slate-500">{t('guest.total_stays')}</p><p className="text-xl font-bold text-blue-700">{stats.totalStays}</p></div>
@@ -461,7 +470,7 @@ function GuestDetail({ guest, onEdit, onDelete, onSelectReservation, onNavigateT
 }
 
 function GuestFormModal({ open, onClose, guest, allGuests, orgId, userId, onSaved }: {
-  open: boolean; onClose: () => void; guest: Guest | null; allGuests: Guest[]; orgId: string; userId: string; onSaved: () => void;
+  open: boolean; onClose: () => void; guest: GuestSummary | null; allGuests: GuestSummary[]; orgId: string; userId: string; onSaved: (saved?: GuestSummary) => void;
 }) {
   const { t } = useI18n();
   const { showToast } = useToast();
@@ -541,10 +550,12 @@ function GuestFormModal({ open, onClose, guest, allGuests, orgId, userId, onSave
       const { error } = await supabase.from('guests').update(payload).eq('id', guest.id);
       if (error) { showToast(error.message, 'error'); setSaving(false); return; }
       savedGuestId = guest.id;
+      await upsertGuestSummary({ id: guest.id, ...payload });
     } else {
       const { data, error } = await supabase.from('guests').insert(payload).select().single();
       if (error) { showToast(error.message, 'error'); setSaving(false); return; }
       savedGuestId = (data as Guest)?.id || null;
+      if (savedGuestId) await upsertGuestSummary(data as Guest);
     }
     showToast('Saved', 'success');
     clearDraft(GUEST_DRAFT_KEY);
@@ -653,7 +664,7 @@ function GuestFormModal({ open, onClose, guest, allGuests, orgId, userId, onSave
 }
 
 function MergeGuestsModal({ open, onClose, guests, userId, orgId, onMerged }: {
-  open: boolean; onClose: () => void; guests: Guest[]; userId: string; orgId: string; onMerged: () => void;
+  open: boolean; onClose: () => void; guests: GuestSummary[]; userId: string; orgId: string; onMerged: () => void;
 }) {
   const { t } = useI18n();
   const { showToast } = useToast();
@@ -706,6 +717,7 @@ function MergeGuestsModal({ open, onClose, guests, userId, orgId, onMerged }: {
     setMerging(true);
     try {
       await guestMergeService.mergeGuests(primaryId, duplicateId, userId, orgId);
+      removeGuestSummary(duplicateId);
       showToast('Guests merged successfully', 'success');
       setMerging(false);
       onMerged();
@@ -757,6 +769,7 @@ function MergeGuestsModal({ open, onClose, guests, userId, orgId, onMerged }: {
         errors++;
         console.error(`Merge failed for pair ${pair.primary.full_name} / ${pair.duplicate.full_name}:`, e.message);
       }
+      removeGuestSummary(duplicateId);
       setBatchProgress({ done: i + 1, total: indices.length, errors });
     }
     setBatchMerging(false);

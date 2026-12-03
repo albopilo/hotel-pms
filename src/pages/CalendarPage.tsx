@@ -7,7 +7,7 @@ import { Card } from '@/components/ui/Card';
 import { LoadingPage, EmptyState } from '@/components/ui/States';
 import { formatDate, todayISO, addDays } from '@/lib/format';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
-import type { Reservation, Room, Guest } from '@/types/database';
+import type { Reservation, Room } from '@/types/database';
 
 const DAY_WIDTH=120;
 
@@ -18,7 +18,7 @@ export function CalendarPage({onSelectReservation}:{onSelectReservation?: (id:st
 
   const [rooms,setRooms]=useState<Room[]>([]);
   const [reservations,setReservations]=useState<Reservation[]>([]);
-  const [guests,setGuests]=useState<Guest[]>([]);
+  const [guestNames,setGuestNames]=useState<Map<string,string>>(new Map());
   const [loading,setLoading]=useState(true);
   const [startDate,setStartDate]=useState(todayISO());
 
@@ -37,21 +37,26 @@ export function CalendarPage({onSelectReservation}:{onSelectReservation?: (id:st
 
     const endDate=addDays(startDate,numDays);
 
-    const [{data:r},{data:res},{data:g}]=await Promise.all([
+    const [{data:r},{data:res}]=await Promise.all([
       supabase.from('rooms').select('*').in('branch_id',branchIds).eq('is_active',true).order('room_number'),
       supabase.from('reservations').select('*').in('branch_id',branchIds).in('status',['confirmed','checked_in','checked_out','tentative']).lt('check_in_date',endDate).gt('check_out_date',startDate),
-      supabase.from('guests').select('*').order('created_at', { ascending: false })
     ]);
+
+    // Fetch only id+name for the guests actually shown on this view.
+    const guestIds=[...new Set(((res as Reservation[])||[]).map(x=>x.primary_guest_id).filter(Boolean))] as string[];
+    const {data:g}=guestIds.length
+      ? await supabase.from('guests').select('id,full_name').in('id',guestIds)
+      : {data:[]};
 
     setRooms((r as Room[])||[]);
     setReservations((res as Reservation[])||[]);
-    setGuests((g as Guest[])||[]);
+    setGuestNames(new Map(((g as {id:string;full_name:string}[])||[]).map(x=>[x.id,x.full_name])));
     setLoading(false);
   },[branchIds,startDate]);
 
   useEffect(()=>{load()},[load]);
 
-  const guestMap=useMemo(()=>new Map(guests.map(g=>[g.id,g])),[guests]);
+  const guestMap=guestNames;
 
   const visibleReservations=useMemo(()=>reservations.filter(r=>{
     const ci=normalizeDate(r.check_in_date);
@@ -169,7 +174,7 @@ export function CalendarPage({onSelectReservation}:{onSelectReservation?: (id:st
 
                       if(width<=0)return null;
 
-                      const guest=guestMap.get(res.primary_guest_id||'');
+                      const guestName=guestMap.get(res.primary_guest_id||'');
 
                       const color=res.status==='checked_in'
                         ?'bg-emerald-500'
@@ -188,10 +193,10 @@ export function CalendarPage({onSelectReservation}:{onSelectReservation?: (id:st
                             left:start*DAY_WIDTH+4,
                             width:Math.max(width-8,20)
                           }}
-                          title={`${guest?.full_name||'-'} ${formatDate(res.check_in_date)} - ${formatDate(res.check_out_date)}`}
+                          title={`${guestName||'-'} ${formatDate(res.check_in_date)} - ${formatDate(res.check_out_date)}`}
                         >
                           <div className="font-medium truncate">
-                            {guest?.full_name||'Guest'}
+                            {guestName||'Guest'}
                           </div>
 
                           <div className="truncate opacity-90">

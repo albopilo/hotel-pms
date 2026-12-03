@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
-import { fetchAll } from '@/lib/fetchAll';
+import { getGuestSummaries, type GuestSummary } from '@/lib/guestCache';
 import { invoiceService } from '@/services/invoiceService';
 import { useAuth } from '@/lib/auth';
 import { useBranch } from '@/lib/branch-context';
@@ -37,7 +37,7 @@ export function CheckinCheckoutPage({ initialReservationId, searchQuery, onNavig
 
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [checkedOut, setCheckedOut] = useState<Reservation[]>([]);
-  const [guests, setGuests] = useState<Guest[]>([]);
+  const [guests, setGuests] = useState<GuestSummary[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Reservation | null>(null);
@@ -55,7 +55,7 @@ export function CheckinCheckoutPage({ initialReservationId, searchQuery, onNavig
     const [{ data: res }, { data: co }, g, { data: r }] = await Promise.all([
       supabase.from('reservations').select('*').in('branch_id', branchIds).eq('is_archived', false).in('status', ['confirmed', 'checked_in']).order('check_in_date'),
       supabase.from('reservations').select('*').in('branch_id', branchIds).eq('is_archived', false).eq('status', 'checked_out').order('actual_check_out', { ascending: false }).limit(20),
-      fetchAll<Guest>('guests'),
+      getGuestSummaries(),
       supabase.from('rooms').select('*').in('branch_id', branchIds)
     ]);
 

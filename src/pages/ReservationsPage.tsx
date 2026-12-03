@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { fetchAll } from '@/lib/fetchAll';
+import { getGuestSummaries, type GuestSummary } from '@/lib/guestCache';
 import { useAuth } from '@/lib/auth';
 import { useBranch } from '@/lib/branch-context';
 import { useI18n } from '@/lib/i18n';
@@ -14,7 +15,7 @@ import { LoadingPage, EmptyState } from '@/components/ui/States';
 import { Pagination } from '@/components/ui/Pagination';
 import { formatIDR, formatDate, todayISO, addDays, nightsBetween } from '@/lib/format';
 import { Plus, CalendarDays, Search, Trash2, Users, Receipt, CircleAlert as AlertCircle, Ban } from 'lucide-react';
-import type { Reservation, Guest, Room, RoomType, BookingSource, Branch, IndonesianHoliday } from '@/types/database';
+import type { Reservation, Room, RoomType, BookingSource, Branch, IndonesianHoliday } from '@/types/database';
 import { generateDocumentNumber } from '@/lib/documentNumber';
 import { calculateTotalRate, getRateTypeLabel } from '@/lib/rate-calculator';
 import type { RateType } from '@/lib/rate-calculator';
@@ -78,7 +79,7 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
   const { t } = useI18n();
   const { showToast } = useToast();
   const [reservations, setReservations] = useState<Reservation[]>([]);
-  const [guests, setGuests] = useState<Guest[]>([]);
+  const [guests, setGuests] = useState<GuestSummary[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [roomTypes, setRoomTypes] = useState<RoomType[]>([]);
   const [bookingSources, setBookingSources] = useState<BookingSource[]>([]);
@@ -119,7 +120,7 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
     setAllLoaded(false);
     const [r, g, ro, rt, bs, hol] = await Promise.all([
       buildQuery(),
-      fetchAll<Guest>('guests', { order: { column: 'created_at', ascending: false } }),
+      getGuestSummaries(),
       supabase.from('rooms').select('*').in('branch_id', branchIds),
       supabase.from('room_types').select('*').in('branch_id', branchIds),
       supabase.from('booking_sources').select('*').order('sort_order'),
@@ -380,7 +381,7 @@ export function ReservationFormModal({ open, onClose, onCancel, branches, rooms,
   branches: Branch[];
   rooms: Room[];
   roomTypes: RoomType[];
-  guests: Guest[];
+  guests: GuestSummary[];
   bookingSources: BookingSource[];
   holidays: IndonesianHoliday[];
   userId: string;

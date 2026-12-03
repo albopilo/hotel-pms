@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase';
-import type { Guest } from '@/types/database';
+import type { GuestSummary } from '@/lib/guestCache';
 
 export class GuestMergeError extends Error {
   constructor(message: string, public code: string = 'merge_error') {
@@ -9,8 +9,8 @@ export class GuestMergeError extends Error {
 }
 
 export interface MergePreview {
-  duplicateGuest: Guest;
-  primaryGuest: Guest;
+  duplicateGuest: GuestSummary;
+  primaryGuest: GuestSummary;
   reservationCount: number;
   folioCount: number;
   folioItemCount: number;
@@ -23,14 +23,14 @@ export const guestMergeService = {
   async previewMerge(primaryId: string, duplicateId: string): Promise<MergePreview> {
     const { data: primaryGuest, error: pErr } = await supabase
       .from('guests')
-      .select('*')
+      .select('id,full_name,phone,email,id_type,id_number,nationality,company,address,created_at')
       .eq('id', primaryId)
       .maybeSingle();
     if (pErr || !primaryGuest) throw new GuestMergeError('Primary guest not found');
 
     const { data: duplicateGuest, error: dErr } = await supabase
       .from('guests')
-      .select('*')
+      .select('id,full_name,phone,email,id_type,id_number,nationality,company,address,created_at')
       .eq('id', duplicateId)
       .maybeSingle();
     if (dErr || !duplicateGuest) throw new GuestMergeError('Duplicate guest not found');
@@ -45,8 +45,8 @@ export const guestMergeService = {
     ]);
 
     return {
-      primaryGuest: primaryGuest as Guest,
-      duplicateGuest: duplicateGuest as Guest,
+      primaryGuest: primaryGuest as GuestSummary,
+      duplicateGuest: duplicateGuest as GuestSummary,
       reservationCount: res.count || 0,
       folioCount: folios.count || 0,
       folioItemCount: folioItems.count || 0,
