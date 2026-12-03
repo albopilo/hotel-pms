@@ -13,7 +13,7 @@ import { Pagination } from '@/components/ui/Pagination';
 import { formatIDR,formatDate,formatDateTime,formatTime } from '@/lib/format';
 import { Receipt,Search,Printer,FileText,User as UserIcon } from 'lucide-react';
 import type { Invoice,InvoiceItem,Guest,Branch,Folio,Reservation,BookingSource,RoomType,ReservationRoom } from '@/types/database';
-import { invoiceService } from '@/services/invoiceService';
+import { invoiceService,type InvoiceListRow } from '@/services/invoiceService';
 import { openPrintTab } from '@/lib/printRoute';
 
 export function InvoicesPage({searchQuery,reservationId,onNavigateToPayment,onNavigateToGuest}:{searchQuery?:string;reservationId?:string|null;onNavigateToPayment?:(id:string)=>void;onNavigateToGuest?:(id:string)=>void}) {
@@ -21,27 +21,40 @@ export function InvoicesPage({searchQuery,reservationId,onNavigateToPayment,onNa
   const {selectedBranchId}=useBranch();
   const {t}=useI18n();
 
-  const [invoices,setInvoices]=useState<Invoice[]>([]);
+  const [invoices,setInvoices]=useState<InvoiceListRow[]>([]);
+  const [total,setTotal]=useState(0);
   const [loading,setLoading]=useState(true);
   const [selected,setSelected]=useState<Invoice|null>(null);
   const [page,setPage]=useState(1);
   const PAGE_SIZE=20;
-  const [localSearch,setLocalSearch]=useState(searchQuery||'');
+  const [searchInput,setSearchInput]=useState(searchQuery||'');
+  const [term,setTerm]=useState('');
   const processedResId=useRef<string|null>(null);
 
   const branchIds=useMemo(()=>selectedBranchId?[selectedBranchId]:branches.map(b=>b.id),[selectedBranchId,branches]);
 
+  useEffect(()=>{
+    const handle=setTimeout(()=>{
+      setTerm(searchInput.trim().replace(/[,()]/g,' '));
+      setPage(1);
+    },300);
+    return ()=>clearTimeout(handle);
+  },[searchInput]);
+
   const load=useCallback(async()=>{
     if(!branchIds.length){setLoading(false);return;}
     setLoading(true);
-
-    const data =
- await invoiceService.getInvoicesByBranch(branchIds);
-
-
-setInvoices(data || []);
+    try {
+      const { rows, total: totalCount } = await invoiceService.getInvoicesByBranch(branchIds,{ page, pageSize: PAGE_SIZE, search: term });
+      setInvoices(rows);
+      setTotal(totalCount);
+    } catch (e) {
+      console.error('Failed to load invoices:', e);
+      setInvoices([]);
+      setTotal(0);
+    }
     setLoading(false);
-  },[branchIds]);
+  },[branchIds,page,term]);
 
   useEffect(()=>{load()},[load]);
 
@@ -56,9 +69,8 @@ setInvoices(data || []);
     }
   },[reservationId,invoices]);
 
-  const filtered=invoices.filter(i=>!localSearch||i.invoice_number.toLowerCase().includes(localSearch.toLowerCase()));
-  const paged=filtered.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE);
-  useEffect(()=>{setPage(1)},[localSearch]);
+  const filtered=invoices;
+  const paged=invoices;
 
   if(loading)return <LoadingPage message={t('common.loading')}/>;
 
@@ -69,14 +81,14 @@ setInvoices(data || []);
     <div className="relative max-w-md">
       <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"/>
       <input
-        value={localSearch}
-        onChange={e=>setLocalSearch(e.target.value)}
+        value={searchInput}
+        onChange={e=>setSearchInput(e.target.value)}
         placeholder={t('common.search')}
         className="w-full rounded-lg border border-slate-300 pl-10 pr-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
       />
     </div>
 
-    {filtered.length===0 ? (
+    {invoices.length===0 ? (
       <EmptyState icon={<Receipt size={48}/>} title={t('invoice.no_invoices')}/>
     ) : (
       <Card noPadding>
@@ -121,7 +133,7 @@ setInvoices(data || []);
             </tbody>
           </table>
         </div>
-          <Pagination page={page} pageSize={PAGE_SIZE} total={filtered.length} onPageChange={setPage} />
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
         </Card>
     )}
 
@@ -162,7 +174,7 @@ export async function finalizeCheckoutInvoice(invoiceId:string){
   }).eq('id',invoiceId);
 }
 
-function InvoiceDetailModal({invoice,onClose,onPrint,onNavigateToPayment,onNavigateToGuest}:{invoice:Invoice;onClose:()=>void;onPrint:()=>void;onNavigateToPayment?:(id:string)=>void;onNavigateToGuest?:(id:string)=>void}) {
+function InvoiceDetailModal({invoice,onClose,onPrint,onNavigateToPayment,onNavigateToGuest}:{invoice:InvoiceListRow;onClose:()=>void;onPrint:()=>void;onNavigateToPayment?:(id:string)=>void;onNavigateToGuest?:(id:string)=>void}) {
   const {user}=useAuth();
   const {t}=useI18n();
   const [items,setItems]=useState<InvoiceItem[]>([]);

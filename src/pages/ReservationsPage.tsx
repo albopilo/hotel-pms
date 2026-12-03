@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
-import { fetchAll } from '@/lib/fetchAll';
 import { getGuestSummaries, type GuestSummary } from '@/lib/guestCache';
 import { useAuth } from '@/lib/auth';
 import { useBranch } from '@/lib/branch-context';
@@ -97,16 +96,46 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
   const [totalCount, setTotalCount] = useState(0);
   const [loadedCount, setLoadedCount] = useState(0);
   const [allLoaded, setAllLoaded] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
   const PAGE_SIZE = 20;
   const PREFETCH_PAGES = 3;
   const branchIds = useMemo(() => selectedBranchId ? [selectedBranchId] : branches.map(b => b.id), [selectedBranchId, branches]);
 
-  const buildQuery = useCallback((opts: { all?: boolean; limit?: number } = {}) => {
+  // Debounce the search box so typing does not fire a query per keystroke
+  useEffect(() => {
+    const handle = setTimeout(() => {
+      setSearchTerm(localSearch.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [localSearch]);
+
+  // Database-side search: matches reservation number, guest name/phone, or room number.
+  // Guest and room text resolve to IDs first so one OR filter covers everything.
+  const buildSearchQuery = useCallback(async () => {
+    const pattern = `"${searchTerm.replace(/["]/g, '')}"`;
+    const [guestRes, roomRes] = await Promise.all([
+      supabase.from('guests').select('id').or(`full_name.ilike.${pattern},phone.ilike.${pattern}`),
+      supabase.from('rooms').select('id').in('branch_id', branchIds).ilike('room_number', pattern),
+    ]);
+    const guestIds = (guestRes.data || []).map((g) => g.id);
+    const roomIds = (roomRes.data || []).map((r) => r.id);
+    const parts = [`reservation_number.ilike.${pattern}`];
+    if (guestIds.length) parts.push(`primary_guest_id.in.(${guestIds.join(',')})`);
+    if (roomIds.length) parts.push(`room_id.in.(${roomIds.join(',')})`);
+    let q = supabase.from('reservations').select('*', { count: 'exact' })
+      .in('branch_id', branchIds)
+      .eq('is_archived', false)
+      .or(parts.join(','));
+    if (statusFilter !== 'all') q = q.eq('status', statusFilter);
+    return q.order('created_at', { ascending: false })
+      .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1);
+  }, [searchTerm, branchIds, page, statusFilter]);
+
+  const buildQuery = useCallback((opts: { limit?: number } = {}) => {
     let q = supabase.from('reservations').select('*', { count: 'exact' }).in('branch_id', branchIds).eq('is_archived', false).order('created_at', { ascending: false });
     if (statusFilter !== 'all') q = q.eq('status', statusFilter);
-    if (opts.all) {
-      // no limit — load everything
-    } else if (opts.limit) {
+    if (opts.limit) {
       q = q.limit(opts.limit);
     } else {
       q = q.limit(PAGE_SIZE * PREFETCH_PAGES);
@@ -118,8 +147,9 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
     if (!branchIds.length) { setLoading(false); return; }
     setLoading(true);
     setAllLoaded(false);
+    const isSearch = searchTerm.trim().length > 0;
     const [r, g, ro, rt, bs, hol] = await Promise.all([
-      buildQuery(),
+      isSearch ? buildSearchQuery() : buildQuery(),
       getGuestSummaries(),
       supabase.from('rooms').select('*').in('branch_id', branchIds),
       supabase.from('room_types').select('*').in('branch_id', branchIds),
@@ -130,31 +160,14 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
     setReservations(resData);
     setTotalCount(r.count || 0);
     setLoadedCount(resData.length);
+    if (isSearch || resData.length >= (r.count || 0)) setAllLoaded(true);
     setGuests(g);
     setRooms(ro.data || []);
     setRoomTypes(rt.data || []);
     setBookingSources(bs.data || []);
     setHolidays((hol.data as IndonesianHoliday[]) || []);
     setLoading(false);
-  }, [branchIds, user, buildQuery]);
-
-  const loadAll = useCallback(async () => {
-    if (!branchIds.length || allLoaded) return;
-    setLoadingMore(true);
-    const allData = await fetchAll<Reservation>('reservations', {
-      filters: (q) => {
-        let qq = q.in('branch_id', branchIds).eq('is_archived', false);
-        if (statusFilter !== 'all') qq = qq.eq('status', statusFilter);
-        return qq;
-      },
-      order: { column: 'created_at', ascending: false },
-    });
-    const resData = allData.map((x: any) => ({ ...x, status: x.status === 'tentative' ? 'confirmed' : x.status }));
-    setReservations(resData);
-    setLoadedCount(resData.length);
-    setAllLoaded(true);
-    setLoadingMore(false);
-  }, [branchIds, allLoaded, statusFilter]);
+  }, [branchIds, user, buildQuery, buildSearchQuery, searchTerm]);
 
   const loadMore = useCallback(async () => {
     if (!branchIds.length || allLoaded || loadingMore) return;
@@ -180,15 +193,8 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
     }
   }, [initialGuestId, guests]);
 
-  // When user searches, load all reservations for client-side filtering
-  const isSearching = localSearch.trim().length > 0;
-  useEffect(() => {
-    if (isSearching && !allLoaded && !loading) {
-      loadAll();
-    }
-  }, [isSearching, allLoaded, loading, loadAll]);
-
   // When user paginates near the edge of loaded data, fetch next batch
+  const isSearching = searchTerm.trim().length > 0;
   useEffect(() => {
     if (!isSearching && !loading && !allLoaded) {
       const loadedPages = Math.ceil(loadedCount / PAGE_SIZE);
@@ -201,18 +207,9 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
 
   const guestMap = new Map(guests.map(x => [x.id, x]));
   const roomMap = new Map(rooms.map(x => [x.id, x]));
-  const filtered = reservations.filter(r => {
-    if (statusFilter !== 'all' && r.status !== statusFilter) return false;
-    const q = localSearch.toLowerCase().trim();
-    if (!q) return true;
-    const g = guestMap.get(r.primary_guest_id || '');
-    const ro = roomMap.get(r.room_id || '');
-    return r.reservation_number.toLowerCase().includes(q) || (g?.full_name || '').toLowerCase().includes(q) || (ro?.room_number || '').includes(q) || (g?.phone || '').includes(q);
-  });
+  const paged = isSearching ? reservations : reservations.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-
-  useEffect(() => { setPage(1); }, [statusFilter, localSearch]);
+  useEffect(() => { setPage(1); }, [statusFilter]);
 
   const canVoid = user?.role === 'super_admin' || user?.role === 'manager';
   const canEdit = user?.role === 'super_admin' || user?.role === 'manager';
@@ -262,7 +259,7 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
         </select>
       </div>
 
-      {!filtered.length ? (
+      {!paged.length ? (
         <EmptyState icon={<CalendarDays size={48} />} title={t('res.no_reservations')} />
       ) : (
         <Card noPadding>
@@ -315,7 +312,7 @@ export function ReservationsPage({ searchQuery = '', initialGuestId, onInitialGu
               </tbody>
             </table>
           </div>
-          <Pagination page={page} pageSize={PAGE_SIZE} total={isSearching ? filtered.length : totalCount} onPageChange={setPage} />
+          <Pagination page={page} pageSize={PAGE_SIZE} total={totalCount} onPageChange={setPage} />
           {loadingMore && (
             <div className="flex items-center justify-center py-2 text-sm text-slate-400">
               <div className="animate-spin h-4 w-4 border-2 border-slate-300 border-t-blue-600 rounded-full mr-2" />

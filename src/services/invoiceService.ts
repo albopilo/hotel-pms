@@ -1,6 +1,9 @@
 import { supabase } from '@/lib/supabase';
-import { fetchAll } from '@/lib/fetchAll';
-import type { FolioItem } from '@/types/database';
+import type { FolioItem, Invoice } from '@/types/database';
+
+export type InvoiceListRow = Pick<Invoice, 'id' | 'invoice_number' | 'status' | 'subtotal' | 'discount' | 'tax' | 'total' | 'amount_paid' | 'balance' | 'reservation_id' | 'guest_id' | 'folio_id' | 'issued_at' | 'created_at'> & {
+  guest?: { full_name: string } | null;
+};
 
 export interface InvoiceCreateInput {
   folioId: string;
@@ -217,13 +220,28 @@ export const invoiceService = {
     return data;
   },
 
-  async getInvoicesByBranch(branchIds: string[]) {
-    const data = await fetchAll('invoices', {
-      select: `*, guests(id,full_name,phone,email),branches(id,name,address),reservations(id,reservation_number,room_id,rooms(id,room_number)),invoice_items(id,description,category,quantity,unit_amount,amount)`,
-      filters: (q) => q.in('branch_id', branchIds).eq('is_archived', false),
-      order: { column: 'created_at', ascending: false },
-    });
-    return data;
+  async getInvoicesByBranch(branchIds: string[], opts?: { page?: number; pageSize?: number; search?: string }): Promise<{ rows: InvoiceListRow[]; total: number }> {
+    const page = opts?.page ?? 1;
+    const pageSize = opts?.pageSize ?? 20;
+    let q = supabase
+      .from('invoices')
+      .select('id,invoice_number,status,subtotal,discount,tax,total,amount_paid,balance,reservation_id,guest_id,folio_id,issued_at,created_at, guest:guests(full_name)', { count: 'exact' })
+      .in('branch_id', branchIds)
+      .eq('is_archived', false)
+      .order('created_at', { ascending: false })
+      .range((page - 1) * pageSize, page * pageSize - 1);
+    const term = (opts?.search || '').trim();
+    if (term) {
+      const pattern = `"${term.replace(/"/g, '')}"`;
+      const { data: guestRows } = await supabase.from('guests').select('id').ilike('full_name', pattern);
+      const guestIds = (guestRows || []).map((g) => g.id);
+      q = q.or([`invoice_number.ilike.${pattern}`, guestIds.length ? `guest_id.in.(${guestIds.join(',')})` : ''].filter(Boolean).join(','));
+    }
+    const { data, count, error } = await q;
+    if (error) {
+      throw new InvoiceError(error.message);
+    }
+    return { rows: (data as InvoiceListRow[]) || [], total: count || 0 };
   },
 
   async getInvoiceDetail(invoiceId: string) {

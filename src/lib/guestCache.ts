@@ -56,6 +56,51 @@ export async function getGuestById(id: string): Promise<GuestSummary | null> {
 }
 
 /**
+ * Session-wide shared guest list: downloaded once per browser session,
+ * then reused by every page (Reservations, Check-in/Checkout, the
+ * reservation guest picker, duplicate checks). Saves, edits, and merges
+ * update the cache in place instead of re-downloading the table.
+ */
+const guestsCache: { data: GuestSummary[] | null; inflight: Promise<GuestSummary[]> | null } = {
+  data: null,
+  inflight: null,
+};
+
+export async function getGuestSummaries(): Promise<GuestSummary[]> {
+  if (guestsCache.data) return guestsCache.data;
+  if (!guestsCache.inflight) {
+    guestsCache.inflight = supabase
+      .from('guests')
+      .select(GUEST_SUMMARY_COLUMNS)
+      .order('full_name')
+      .then(({ data, error }) => {
+        guestsCache.inflight = null;
+        if (error) throw new Error(error.message);
+        guestsCache.data = (data as GuestSummary[]) || [];
+        return guestsCache.data;
+      });
+  }
+  return guestsCache.inflight;
+}
+
+export async function upsertGuestSummary(guest: Partial<GuestSummary> & { id: string }): Promise<void> {
+  const list = await getGuestSummaries();
+  const idx = list.findIndex((g) => g.id === guest.id);
+  if (idx >= 0) list[idx] = { ...list[idx], ...guest } as GuestSummary;
+  else list.unshift({ ...(guest as GuestSummary) });
+}
+
+export function removeGuestSummary(id: string): void {
+  if (!guestsCache.data) return;
+  const idx = guestsCache.data.findIndex((g) => g.id === id);
+  if (idx >= 0) guestsCache.data.splice(idx, 1);
+}
+
+export function invalidateGuests(): void {
+  guestsCache.data = null;
+}
+
+/**
  * Candidates for duplicate detection: only guests sharing at least part of a
  * name/phone/email/ID with the input, capped so the similarity scan stays cheap.
  */

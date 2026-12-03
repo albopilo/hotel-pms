@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
-import { fetchAll } from '@/lib/fetchAll';
 import { useAuth } from '@/lib/auth';
 import { useBranch } from '@/lib/branch-context';
 import { useI18n } from '@/lib/i18n';
@@ -32,14 +31,20 @@ type FolioListRow = Folio & {
   reservation?: { room?: Pick<Room, 'room_number'> | null } | null;
 };
 
+function cleanSearchTerm(raw: string): string {
+  return raw.replace(/[^\p{L}\p{N} .-]/gu, '').trim();
+}
+
 export function FolioPage({ searchQuery, reservationId, onNavigateToInvoice, onSelectReservation, onNavigateToGuest }: { searchQuery?: string; reservationId?: string | null; onNavigateToInvoice?: (id: string) => void; onSelectReservation?: (id: string) => void; onNavigateToGuest?: (id: string) => void; }) {
   const { user, branches } = useAuth();
   const { selectedBranchId } = useBranch();
   const { t } = useI18n();
   const [folios, setFolios] = useState<FolioListRow[]>([]);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [selectedFolio, setSelectedFolio] = useState<Folio | null>(null);
-  const [localSearch, setLocalSearch] = useState(searchQuery || '');
+  const [searchInput, setSearchInput] = useState(searchQuery || '');
+  const [term, setTerm] = useState('');
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 20;
   const processedResId = useRef<string | null>(null);
@@ -49,17 +54,44 @@ export function FolioPage({ searchQuery, reservationId, onNavigateToInvoice, onS
   [selectedBranchId, branches]
 );
 
+  // Debounce search input so typing does not fire a query per keystroke
+  useEffect(() => {
+    const handle = setTimeout(() => {
+      setTerm(cleanSearchTerm(searchInput));
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [searchInput]);
+
   const load = useCallback(async () => {
     if (branchIds.length === 0) { setLoading(false); return; }
     setLoading(true);
-    const data = await fetchAll<FolioListRow>('folios', {
-      select: '*, guest:guests(full_name), reservation:reservations(room:rooms(room_number))',
-      filters: (q) => q.in('branch_id', branchIds).eq('is_archived', false),
-      order: { column: 'created_at', ascending: false },
-    });
-    setFolios(data);
+    let q = supabase
+      .from('folios')
+      .select('*, guest:guests(full_name), reservation:reservations(room:rooms(room_number))', { count: 'exact' })
+      .in('branch_id', branchIds)
+      .eq('is_archived', false)
+      .order('created_at', { ascending: false })
+      .range((page - 1) * PAGE_SIZE, page * PAGE_SIZE - 1);
+    if (term) {
+      const pattern = `"${term.replace(/"/g, '')}"`;
+      // Guest-name matches resolve to guest IDs first (embedded columns
+      // cannot be combined with folio_number in a single ilike filter)
+      const { data: guestRows } = await supabase.from('guests').select('id').ilike('full_name', pattern);
+      const guestIds = (guestRows || []).map((g) => g.id);
+      q = q.or([`folio_number.ilike.${pattern}`, guestIds.length ? `guest_id.in.(${guestIds.join(',')})` : ''].filter(Boolean).join(','));
+    }
+    const { data, count, error } = await q;
+    if (error) {
+      console.error('Failed to load folios:', error.message);
+      setFolios([]);
+      setTotal(0);
+    } else {
+      setFolios((data as FolioListRow[]) || []);
+      setTotal(count || 0);
+    }
     setLoading(false);
-  }, [branchIds]);
+  }, [branchIds, term, page]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -73,12 +105,9 @@ export function FolioPage({ searchQuery, reservationId, onNavigateToInvoice, onS
     })();
   }, [reservationId]);
 
-  const filteredFolios = folios.filter((f) => {
-    const q = localSearch.toLowerCase();
-    return !q || f.folio_number.toLowerCase().includes(q) || (f.guest?.full_name || '').toLowerCase().includes(q) || (f.reservation?.room?.room_number || '').toLowerCase().includes(q);
-  });
-  const pagedFolios = filteredFolios.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  useEffect(() => { setPage(1); }, [localSearch]);
+  const filteredFolios = folios;
+  const pagedFolios = folios;
+  void filteredFolios;
 
   if (loading) return <LoadingPage message={t('common.loading')} />;
 
@@ -88,10 +117,10 @@ export function FolioPage({ searchQuery, reservationId, onNavigateToInvoice, onS
 
       <div className="relative max-w-md">
         <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-        <input type="text" value={localSearch} onChange={(e) => setLocalSearch(e.target.value)} placeholder={t('common.search')} className="w-full rounded-lg border border-slate-300 pl-10 pr-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+        <input type="text" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder={t('common.search')} className="w-full rounded-lg border border-slate-300 pl-10 pr-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
       </div>
 
-      {filteredFolios.length === 0 ? (
+      {folios.length === 0 ? (
         <EmptyState icon={<FileText size={48} />} title={t('common.no_data')} />
       ) : (
         <Card noPadding>
@@ -121,7 +150,7 @@ export function FolioPage({ searchQuery, reservationId, onNavigateToInvoice, onS
               </tbody>
             </table>
           </div>
-          <Pagination page={page} pageSize={PAGE_SIZE} total={filteredFolios.length} onPageChange={setPage} />
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
         </Card>
       )}
 
