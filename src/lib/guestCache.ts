@@ -66,19 +66,32 @@ const guestsCache: { data: GuestSummary[] | null; inflight: Promise<GuestSummary
   inflight: null,
 };
 
+// PostgREST caps a single response at 1,000 rows, so the session cache
+// fills itself in 1,000-row chunks until the table is exhausted.
+const GUESTS_CACHE_CHUNK = 1000;
+
 export async function getGuestSummaries(): Promise<GuestSummary[]> {
   if (guestsCache.data) return guestsCache.data;
   if (!guestsCache.inflight) {
-    guestsCache.inflight = supabase
-      .from('guests')
-      .select(GUEST_SUMMARY_COLUMNS)
-      .order('full_name')
-      .then(({ data, error }) => {
-        guestsCache.inflight = null;
+    guestsCache.inflight = (async () => {
+      const all: GuestSummary[] = [];
+      while (true) {
+        const { data, error } = await supabase
+          .from('guests')
+          .select(GUEST_SUMMARY_COLUMNS)
+          .order('full_name')
+          .order('id')
+          .range(all.length, all.length + GUESTS_CACHE_CHUNK - 1);
         if (error) throw new Error(error.message);
-        guestsCache.data = (data as GuestSummary[]) || [];
-        return guestsCache.data;
-      });
+        const rows = (data as GuestSummary[]) || [];
+        all.push(...rows);
+        if (rows.length < GUESTS_CACHE_CHUNK) break;
+      }
+      guestsCache.data = all;
+      return all;
+    })().finally(() => {
+      guestsCache.inflight = null;
+    });
   }
   return guestsCache.inflight;
 }
